@@ -200,3 +200,17 @@ func TestIdleMachineWithSixHourHeartbeatIsNotStale(t *testing.T) {
 		}
 	}
 }
+
+func TestBlocksCard(t *testing.T) {
+	row := &remote.HeartbeatRow{LastSuccess: at(56 * time.Minute), LastError: "remote database unavailable", ConsecutiveFailures: 3}
+	b := Blocks([]Change{
+		{Machine: Machine{Name: "vps", Status: Failing, Row: row}},
+		{Machine: Machine{Name: "mac", Status: OK}, Recovered: true},
+	}, now)
+	raw, _ := json.Marshal(b)
+	for _, want := range []string{"Chat uploads", "🔴 *vps*", "Last upload: 56m ago", "3 tries in a row", "🟢 *mac*"} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("card lacks %q: %s", want, raw)
+		}
+	}
+}
