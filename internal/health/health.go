@@ -237,6 +237,40 @@ func Message(changes []Change, now time.Time) string {
 	return b.String()
 }
 
+// Blocks is the same news as Message, laid out as a Slack card: a title, one
+// section per machine with a green or red dot, and a footer on where to look.
+func Blocks(changes []Change, now time.Time) []map[string]any {
+	mrk := func(t string) map[string]any { return map[string]any{"type": "mrkdwn", "text": t} }
+	out := []map[string]any{{"type": "header", "text": map[string]any{"type": "plain_text", "text": "💬 Chat uploads"}}}
+	for _, c := range changes {
+		m := c.Machine
+		var t string
+		switch {
+		case m.Name == DatabaseKey && c.Recovered:
+			t = "🟢 *Chat database*\nThe health check can reach it again."
+		case m.Name == DatabaseKey:
+			t = "🔴 *Chat database*\nThe health check cannot reach it.\nError: " + m.Reason
+		case c.Recovered:
+			t = "🟢 *" + m.Name + "*\nUploading chats again."
+		case m.Status == Never:
+			t = "⚪ *" + m.Name + "*\nHas never uploaded chats.\n" + upper(m.Reason)
+		default:
+			t = "🔴 *" + m.Name + "*\nStopped uploading chats."
+			if r := m.Row; r != nil && r.LastSuccess != nil {
+				t += "\nLast upload: " + Ago(now.Sub(*r.LastSuccess)) + " ago"
+			}
+			if r := m.Row; r != nil && r.LastError != "" && r.ConsecutiveFailures > 0 {
+				t += fmt.Sprintf("\nError: %s (%d tries in a row)", r.LastError, r.ConsecutiveFailures)
+			} else if m.Status == Failing {
+				t += "\nError: " + m.Reason
+			}
+		}
+		out = append(out, map[string]any{"type": "section", "text": mrk(t)})
+	}
+	out = append(out, map[string]any{"type": "context", "elements": []any{mrk("Details: run `sessions health` on OVH")}})
+	return out
+}
+
 func upper(s string) string {
 	if s == "" {
 		return s

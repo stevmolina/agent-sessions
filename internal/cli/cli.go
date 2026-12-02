@@ -906,7 +906,7 @@ func healthCmd(args []string, out, errOut io.Writer) int {
 		}
 		// State is saved only after Slack accepts the message, so a failed post
 		// is retried on the next run instead of being lost.
-		if err := health.PostSlack(ctx, token, channel, health.Message(changes, now)); err != nil {
+		if err := health.PostSlack(ctx, token, channel, health.Message(changes, now), health.Blocks(changes, now)...); err != nil {
 			return fail(errOut, err)
 		}
 		fmt.Fprintf(errOut, "posted %d change(s) to Slack\n", len(changes))

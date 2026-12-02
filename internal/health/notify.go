@@ -47,10 +47,15 @@ func SaveState(path string, state map[string]string) error {
 // SlackURL is the chat.postMessage endpoint. Tests point it at a local server.
 var SlackURL = "https://slack.com/api/chat.postMessage"
 
-// PostSlack sends text to a channel with a bot token. The token is never part
-// of an error.
-func PostSlack(ctx context.Context, token, channel, text string) error {
-	body, err := json.Marshal(map[string]any{"channel": channel, "text": text, "unfurl_links": false})
+// PostSlack sends text to a channel with a bot token. Blocks, when given, are the
+// card Slack shows; text is then the notification preview. The token is never
+// part of an error.
+func PostSlack(ctx context.Context, token, channel, text string, blocks ...map[string]any) error {
+	msg := map[string]any{"channel": channel, "text": text, "unfurl_links": false}
+	if len(blocks) > 0 {
+		msg["blocks"] = blocks
+	}
+	body, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
