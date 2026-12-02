@@ -91,7 +91,7 @@ func TestUnreachableDatabaseAnnouncesOnceAndRecovers(t *testing.T) {
 	if _, ok := state[DatabaseKey]; ok {
 		t.Fatal("database state should clear after recovery")
 	}
-	if !strings.Contains(Message(changes, now), "can read the shared database again") {
+	if !strings.Contains(Message(changes, now), "can reach the chat database again") {
 		t.Fatal("recovery message wrong")
 	}
 }
@@ -133,7 +133,7 @@ func TestMessageNamesMachineAndReason(t *testing.T) {
 		{Machine: Machine{Name: "vps", Status: Stale, Reason: "no successful push for 30h", Row: row}},
 		{Machine: Machine{Name: "mac", Status: OK}, Recovered: true},
 	}, now)
-	for _, want := range []string{"vps is stale: no successful push for 30h", "last good push 30h ago", "mac is pushing again"} {
+	for _, want := range []string{"vps stopped uploading chats 30h ago.", "mac is uploading chats again."} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("message lacks %q:\n%s", want, msg)
 		}

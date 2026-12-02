@@ -202,29 +202,44 @@ func Unreachable(prev map[string]string, reason string) ([]Change, map[string]st
 	return []Change{{Machine: Machine{Name: DatabaseKey, Status: Failing, Reason: reason}}}, next
 }
 
-// Message is the Slack text for a set of changes.
+// Message is the Slack text for a set of changes. It is read on a phone by someone
+// who did not build the tool, so it says what happened in plain words: which machine,
+// whether its chats are reaching the shared database, and since when.
 func Message(changes []Change, now time.Time) string {
 	var b strings.Builder
-	b.WriteString("Session sync")
+	b.WriteString("*Chat uploads*")
 	for _, c := range changes {
-		b.WriteString("\n")
-		if c.Machine.Name == DatabaseKey {
-			if c.Recovered {
-				b.WriteString("• the health check can read the shared database again")
-			} else {
-				fmt.Fprintf(&b, "• the health check cannot read the shared database: %s", c.Machine.Reason)
+		b.WriteString("\n• ")
+		m := c.Machine
+		switch {
+		case m.Name == DatabaseKey && c.Recovered:
+			b.WriteString("The health check can reach the chat database again.")
+		case m.Name == DatabaseKey:
+			fmt.Fprintf(&b, "The health check cannot reach the chat database. Error: %s.", m.Reason)
+		case c.Recovered:
+			fmt.Fprintf(&b, "%s is uploading chats again.", m.Name)
+		case m.Status == Never:
+			fmt.Fprintf(&b, "%s has never uploaded chats. %s.", m.Name, upper(m.Reason))
+		default:
+			fmt.Fprintf(&b, "%s stopped uploading chats", m.Name)
+			if r := m.Row; r != nil && r.LastSuccess != nil {
+				fmt.Fprintf(&b, " %s ago", Ago(now.Sub(*r.LastSuccess)))
 			}
-			continue
-		}
-		if c.Recovered {
-			fmt.Fprintf(&b, "• %s is pushing again", c.Machine.Name)
-			continue
-		}
-		fmt.Fprintf(&b, "• %s is %s: %s", c.Machine.Name, c.Machine.Status, c.Machine.Reason)
-		if r := c.Machine.Row; r != nil && r.LastSuccess != nil {
-			fmt.Fprintf(&b, " (last good push %s ago)", Ago(now.Sub(*r.LastSuccess)))
+			b.WriteString(".")
+			if r := m.Row; r != nil && r.LastError != "" && r.ConsecutiveFailures > 0 {
+				fmt.Fprintf(&b, " Error: %s (%d tries in a row).", r.LastError, r.ConsecutiveFailures)
+			} else if m.Status == Failing {
+				fmt.Fprintf(&b, " Error: %s.", m.Reason)
+			}
 		}
 	}
-	b.WriteString("\nRun `sessions health` for the table.")
+	b.WriteString("\nDetails: run `sessions health`.")
 	return b.String()
+}
+
+func upper(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
