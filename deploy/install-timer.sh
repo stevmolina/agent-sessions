@@ -91,6 +91,9 @@ ExecStart=${bin} push
 Environment=PATH=${path}
 # One run is one push, with an 11 minute watchdog; the limit leaves wide margin.
 TimeoutStartSec=60min
+# Background work: never compete with the apps in front.
+Nice=10
+IOSchedulingClass=idle
 EOF
   cat > "${dir}/sessions-push.timer" <<EOF
 [Unit]
