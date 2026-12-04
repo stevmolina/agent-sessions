@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the 15 minute push timer for this machine, then prove it is loaded.
+# Install the push timer for this machine (hourly on a Mac, every 15 minutes elsewhere), then prove it is loaded.
 #
 # Safe to run again: it rewrites the unit files, reloads them, and checks that the
 # service manager really has the job. It exits non-zero, loudly, if it does not.
@@ -41,7 +41,16 @@ Darwin)
     <string>${path}</string>
   </dict>
   <key>StartInterval</key>
-  <integer>900</integer>
+  <integer>3600</integer>
+  <!-- Background work: low CPU and disk priority, so a push never competes with the
+       apps in front. Hooks already start a push after turns (at most one per 15
+       minutes), so the timer only covers idle time and the 6 hour heartbeat. -->
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>Nice</key>
+  <integer>10</integer>
   <key>RunAtLoad</key>
   <true/>
   <key>StandardOutPath</key>
@@ -66,7 +75,7 @@ EOF
     sleep 1
   done
   launchctl print "${domain}/${label}" >/dev/null 2>&1 || die "launchd does not have ${label} loaded"
-  echo "ok: launchd has ${label} loaded (every 15 min; log ${logdir}/timer.log)"
+  echo "ok: launchd has ${label} loaded (hourly, low priority; log ${logdir}/timer.log)"
   ;;
 Linux)
   path="${HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin"
@@ -82,6 +91,9 @@ ExecStart=${bin} push
 Environment=PATH=${path}
 # One run is one push, with an 11 minute watchdog; the limit leaves wide margin.
 TimeoutStartSec=60min
+# Background work: never compete with the apps in front.
+Nice=10
+IOSchedulingClass=idle
 EOF
   cat > "${dir}/sessions-push.timer" <<EOF
 [Unit]
