@@ -449,7 +449,10 @@ func pushLocked(out, errOut io.Writer) int {
 	// One push per process. A request that arrives during it stays on disk and
 	// is served by the next timer run or by a trigger once the 15 minutes have
 	// passed, so hooks cannot chain pushes back to back (see pushlock.TriggerInterval).
-	code, ran, err := pushlock.RunAtMost(dir, 1, func() int { return pushOnce(errOut) })
+	code, ran, err := pushlock.RunAtMost(dir, 1, func() int {
+		lowerPriority()
+		return pushOnce(errOut)
+	})
 	if err != nil {
 		return fail(errOut, err)
 	}
