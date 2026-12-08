@@ -721,7 +721,15 @@ func runPush(errOut io.Writer) (pushResult, error) {
 	}
 	fmt.Fprintln(errOut, "pushing: "+reason)
 	res.connected = true
-	res.stats, err = remote.Push(ctx, rows, opts)
+	if uploadURL := os.Getenv("SESSIONS_UPLOAD_URL"); uploadURL != "" {
+		token := os.Getenv("SESSIONS_UPLOAD_TOKEN")
+		if token == "" {
+			return res, errors.New("SESSIONS_UPLOAD_URL is set but SESSIONS_UPLOAD_TOKEN is not: create a token with create_my_token and store it in a secret store")
+		}
+		res.stats, err = remote.UploadHTTP(ctx, rows, uploadURL, token, machine)
+	} else {
+		res.stats, err = remote.Push(ctx, rows, opts)
+	}
 	for _, path := range res.stats.SkippedPaths {
 		fmt.Fprintln(errOut, "redaction failed, skipped "+path)
 	}
