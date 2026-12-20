@@ -135,7 +135,7 @@ func TestPublicPages(t *testing.T) {
 		`"name":"Agent Sessions"`,
 		`"url":"https://sessions.mcpbox.dev/"`,
 		`"jobTitle":"Forward Deployed AI Engineer"`,
-		`"url":"https://stevmolina.com"`,
+		`"url":"https://stevemolina.com"`,
 		`"https://x.com/stev_molina"`,
 		`"https://www.linkedin.com/in/steven-ml"`,
 		`"https://github.com/stevmolina"`,
@@ -146,7 +146,7 @@ func TestPublicPages(t *testing.T) {
 		"Connect in a minute",
 		"the login bug we fixed last week",
 		`data-copy="https://sessions.mcpbox.dev/mcp"`,
-		`href="https://stevmolina.com">Made by Steven Molina</a>`,
+		`href="https://stevemolina.com">Made by Steven Molina</a>`,
 		`href="https://computer.mcpbox.dev">Agent Computer</a>`,
 		`href="https://brain.mcpbox.dev">Agent Brain</a>`,
 	} {
@@ -171,7 +171,7 @@ func TestPublicPages(t *testing.T) {
 		t.Fatalf("json-ld %v", doc)
 	}
 	creator, _ := doc["creator"].(map[string]any)
-	if creator["@type"] != "Person" || creator["name"] != "Steven Molina" || creator["jobTitle"] != "Forward Deployed AI Engineer" || creator["url"] != "https://stevmolina.com" {
+	if creator["@type"] != "Person" || creator["name"] != "Steven Molina" || creator["jobTitle"] != "Forward Deployed AI Engineer" || creator["url"] != "https://stevemolina.com" {
 		t.Fatalf("creator %v", creator)
 	}
 	headReq, err := http.NewRequest(http.MethodHead, f.server.URL+"/", nil)
@@ -200,7 +200,7 @@ func TestPublicPages(t *testing.T) {
 		"/llms.txt": {
 			"Search and read past Claude Code, Codex, and Cursor sessions from any AI.",
 			"Steven Molina, Forward Deployed AI Engineer",
-			"https://stevmolina.com",
+			"https://stevemolina.com",
 			"Agent Computer: https://computer.mcpbox.dev",
 			"Agent Brain: https://brain.mcpbox.dev",
 			"https://sessions.mcpbox.dev/",
