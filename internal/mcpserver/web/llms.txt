@@ -7,7 +7,7 @@ Agent Sessions is one memory for every coding agent. Search past conversations i
 ## Creator
 
 Steven Molina, Forward Deployed AI Engineer
-https://stevmolina.com
+https://stevemolina.com
 
 ## Sibling products
 
