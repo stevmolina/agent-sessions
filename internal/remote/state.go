@@ -102,8 +102,9 @@ func (s *PushState) StillFailing(rows []store.ExportRow) int {
 		failedAt[key(row)] = row.Revision
 	}
 	n := 0
-	for _, row := range rows {
-		if rev, ok := failedAt[key(Row{Source: row.Source, ID: row.ID})]; ok && rev == row.Revision {
+	normalized, _ := snapshotRows(rows, s.Fingerprint)
+	for _, row := range normalized {
+		if rev, ok := failedAt[key(row)]; ok && rev == row.Revision {
 			n++
 		}
 	}
@@ -175,13 +176,7 @@ func (s *PushState) Pending(rows []store.ExportRow, opts Options, binary, databa
 	for _, row := range s.Failed {
 		failedAt[key(row)] = row.Revision
 	}
-	all := make([]Row, 0, len(rows))
-	byKey := make(map[string]store.ExportRow, len(rows))
-	for _, row := range rows {
-		item := Row{Source: row.Source, ID: row.ID, Revision: row.Revision, Fingerprint: opts.Fingerprint}
-		all = append(all, item)
-		byKey[key(item)] = row
-	}
+	all, byKey := snapshotRows(rows, opts.Fingerprint)
 	failed := map[string]bool{}
 	changed := 0
 	for _, item := range planSync(all, s.Remote, false).upsert {

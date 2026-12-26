@@ -157,8 +157,7 @@ func TestPendingSkipsRowsThatFailedVerificationAtTheSameRevision(t *testing.T) {
 	}
 }
 
-// remoteStateSQL reports no revision for a row with no turns, which forces a
-// re-upload. The saved state must not turn that into a change on every run.
+// A genuinely empty transcript already stored at this revision stays unchanged.
 func TestPendingRowWithNoTurnsIsNotAlwaysChanged(t *testing.T) {
 	db := ownershipDB(t)
 	empty := pushFixture()

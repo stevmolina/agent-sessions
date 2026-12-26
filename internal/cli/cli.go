@@ -471,16 +471,14 @@ func pushOnce(errOut io.Writer) int {
 	if err := pushlock.MarkRun(dir, start); err != nil {
 		fmt.Fprintln(errOut, "push start not recorded: "+err.Error())
 	}
-	// The upload has a 10 minute context, but reading transcripts does not. A read
-	// stuck on a hung disk or network mount would hold the push lock forever and
-	// every later trigger would just queue behind it. Exit instead; the kernel
-	// drops the lock and the next trigger or timer starts fresh.
+	// A stuck index read or upload must not hold the local push lock forever.
+	// Each committed batch starts a fresh window for large refreshes.
 	watchdog := time.AfterFunc(pushWatchdog, func() {
-		fmt.Fprintf(errOut, "push exceeded %s, exiting\n", pushWatchdog)
+		fmt.Fprintf(errOut, "push made no progress for %s, exiting\n", pushWatchdog)
 		os.Exit(3)
 	})
 	defer watchdog.Stop()
-	res, err := runPush(errOut)
+	res, err := runPush(errOut, func() { watchdog.Reset(pushWatchdog) })
 	if err == nil && res.idle {
 		// Nothing to write and the heartbeat is not due: no database connection,
 		// so Neon can suspend. See remote.HeartbeatInterval.
@@ -537,7 +535,7 @@ func pushOnce(errOut io.Writer) int {
 		if recorded {
 			res.state.HeartbeatAt = time.Now().UTC()
 		}
-		if serr := remote.SaveState(pushStatePath(dir), res.state); serr != nil {
+		if serr := saveCompletedPush(dir, res.state); serr != nil {
 			fmt.Fprintln(errOut, "push state not saved (the next push connects anyway): "+serr.Error())
 		}
 	}
@@ -549,9 +547,25 @@ func pushOnce(errOut io.Writer) int {
 	return 0
 }
 
-// pushWatchdog bounds one push, refresh included. Five of them fit in the
-// systemd unit's 60 minute TimeoutStartSec.
-const pushWatchdog = 11 * time.Minute
+const (
+	uploadIdleTimeout = 10 * time.Minute
+	pushWatchdog      = uploadIdleTimeout + time.Minute // leave time to report a failure
+)
+
+// Each batch commits separately. Cancel a stalled connection, while allowing
+// a large refresh to run for as long as it keeps committing batches.
+func uploadContext(resetWatchdog func()) (context.Context, func(), func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	idle := time.AfterFunc(uploadIdleTimeout, cancel)
+	resetWatchdog()
+	return ctx, func() {
+			idle.Reset(uploadIdleTimeout)
+			resetWatchdog()
+		}, func() {
+			idle.Stop()
+			cancel()
+		}
+}
 
 type pushResult struct {
 	stats   remote.Stats
@@ -568,10 +582,29 @@ type pushResult struct {
 
 const (
 	pushStateName        = "push-state.json"
+	incompletePushName   = "push.incomplete"
 	failureHeartbeatName = "push.failure-heartbeat"
 )
 
 func pushStatePath(dir string) string { return filepath.Join(dir, pushStateName) }
+
+// If a process stopped between commits, the cached snapshot may be stale
+// even if local edits have since been reverted. Force a fresh comparison.
+func incompletePush(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, incompletePushName))
+	return !os.IsNotExist(err)
+}
+
+func saveCompletedPush(dir string, state *remote.PushState) error {
+	if err := remote.SaveState(pushStatePath(dir), state); err != nil {
+		return err
+	}
+	err := os.Remove(filepath.Join(dir, incompletePushName))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
 
 // lastFailureReport is when this machine last tried to record a failed push.
 func lastFailureReport(dir string) (time.Time, bool) {
@@ -635,7 +668,7 @@ func pushTags(ctx context.Context) (string, *brainmap.Map, error) {
 	return owner, brains, nil
 }
 
-func runPush(errOut io.Writer) (pushResult, error) {
+func runPush(errOut io.Writer, resetWatchdog func()) (pushResult, error) {
 	var res pushResult
 	tagCtx, tagCancel := context.WithTimeout(context.Background(), time.Minute)
 	owner, brains, err := pushTags(tagCtx)
@@ -670,8 +703,8 @@ func runPush(errOut io.Writer) (pushResult, error) {
 	if err != nil {
 		return res, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
+	ctx, progress, stop := uploadContext(resetWatchdog)
+	defer stop()
 	machine, err := remote.Machine()
 	if err != nil || machine == "" {
 		return res, errors.New("host name unavailable")
@@ -690,11 +723,16 @@ func runPush(errOut io.Writer) (pushResult, error) {
 		Owner:       owner,
 		Brains:      brains,
 		Repos:       repotag.New().ForPush,
+		Progress: func(uploaded, total int) {
+			progress()
+			fmt.Fprintf(errOut, "committed %d of %d pending sessions\n", uploaded, total)
+		},
 	}
 	// Decide locally whether this push would write anything. The record of the
 	// last successful push says what the database holds for this machine; when
 	// it matches and no heartbeat is due, do not connect at all.
-	statePath := pushStatePath(config.CacheDir())
+	dir := config.CacheDir()
+	statePath := pushStatePath(dir)
 	prev, stateErr := remote.LoadState(statePath)
 	if stateErr != nil {
 		prev = nil
@@ -705,7 +743,10 @@ func runPush(errOut io.Writer) (pushResult, error) {
 		database = "" // Pending treats an unknown database as a change
 	}
 	reason := prev.Pending(rows, opts, version.String(), database)
-	if reason == "" && prev != nil && failureReportedSince(config.CacheDir(), prev.HeartbeatAt) {
+	if reason == "" && incompletePush(dir) {
+		reason = "resume incomplete push"
+	}
+	if reason == "" && prev != nil && failureReportedSince(dir, prev.HeartbeatAt) {
 		// health may show this machine failing; the next good push must say it
 		// recovered instead of waiting for the 6 hour heartbeat.
 		reason = "last push failed"
@@ -718,6 +759,9 @@ func runPush(errOut io.Writer) (pushResult, error) {
 	}
 	if reason == "" {
 		reason = "heartbeat due"
+	}
+	if err := writeStamp(filepath.Join(dir, incompletePushName), now); err != nil {
+		return res, fmt.Errorf("cannot mark push in progress: %w", err)
 	}
 	fmt.Fprintln(errOut, "pushing: "+reason)
 	res.connected = true

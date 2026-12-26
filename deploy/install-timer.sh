@@ -89,7 +89,7 @@ Description=Push cleaned session transcripts
 Type=oneshot
 ExecStart=${bin} push
 Environment=PATH=${path}
-# One run is one push, with an 11 minute watchdog; the limit leaves wide margin.
+# Each commit renews the 11 minute watchdog. A restart resumes committed work.
 TimeoutStartSec=60min
 # Background work: never compete with the apps in front.
 Nice=10

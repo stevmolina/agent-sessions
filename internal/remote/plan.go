@@ -15,6 +15,7 @@ type Row struct {
 	Repos      []string
 	ReposKnown bool
 	Owned      bool
+	hasTurns   bool
 }
 
 // CheckFingerprint refuses an index that was not cleaned with Doppler.
