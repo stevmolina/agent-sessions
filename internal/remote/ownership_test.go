@@ -17,11 +17,12 @@ import (
 )
 
 // sqliteConn exercises the ownership SQL and synchronization against a real,
-// isolated SQL database. Only PostgreSQL's JSON cast is removed for SQLite.
+// isolated SQL database. Adapt PostgreSQL casts and size checks for SQLite.
 type sqliteConn struct{ db *sql.DB }
 
 // sqlite has no arrays: text[] parameters are stored as JSON text.
 func sqliteSQL(q string) string {
+	q = strings.ReplaceAll(q, "pg_column_size(", "length(")
 	return strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(q, "::jsonb", ""), "::text[]", ""), "now()", "CURRENT_TIMESTAMP")
 }
 

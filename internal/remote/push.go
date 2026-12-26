@@ -45,18 +45,14 @@ const upsertSQL = `INSERT INTO sessions (
   digest = COALESCE(EXCLUDED.digest, sessions.digest),
   pushed_at = now()`
 
-const remoteStateSQL = `SELECT s.source, s.id,
- CASE WHEN s.turns = '[]'::jsonb THEN NULL ELSE s.revision END,
- s.clean_fingerprint, s.owner, s.brain, s.repos, s.digest,
- EXISTS (SELECT 1 FROM session_machines m WHERE m.source=s.source AND m.id=s.id AND m.machine=$1)
- FROM sessions s`
-
-// afterStateSQL is remoteStateSQL with the stored revision as is. It is read
-// after a push for PushState: a row just uploaded with no turns must not look
-// changed on every later run.
+// Keep the stored revision for rows whose transcript really is empty. The
+// separate turns flag still lets a push repair older rows that lack turns.
+// Check the stored size first so PostgreSQL need not fetch and decompress
+// large transcripts just to compare them with an empty JSON array.
 const afterStateSQL = `SELECT s.source, s.id, s.revision,
  s.clean_fingerprint, s.owner, s.brain, s.repos, s.digest,
- EXISTS (SELECT 1 FROM session_machines m WHERE m.source=s.source AND m.id=s.id AND m.machine=$1)
+ EXISTS (SELECT 1 FROM session_machines m WHERE m.source=s.source AND m.id=s.id AND m.machine=$1),
+ CASE WHEN pg_column_size(s.turns) > 32 THEN true ELSE COALESCE(s.turns <> '[]'::jsonb, false) END
  FROM sessions s`
 
 // updateCardSQL rewrites the title and card of a row whose content did not
@@ -102,6 +98,9 @@ type Options struct {
 	// or is being uploaded, so the transcript may be read; false asks for the
 	// cheap folder-only answer.
 	Repos func(row store.ExportRow, full bool) []string
+	// Progress runs outside the transaction after each committed upload batch.
+	// It receives the number uploaded so far and the initial number pending.
+	Progress func(uploaded, total int)
 }
 
 var errNoOwner = errors.New("refusing to push: no owner (set SESSIONS_OWNER)")
@@ -132,30 +131,38 @@ func Push(ctx context.Context, rows []store.ExportRow, opts Options) (Stats, err
 
 	// The migration commits on its own before any real work. ALTER TABLE and
 	// CREATE INDEX hold strong table locks until their transaction ends, and the
-	// sync below can run for minutes (it reads transcripts to tag them). A short
+	// upload refresh can run for minutes. A short
 	// lock_timeout makes a blocked migration give up instead of queueing a lock
 	// that every reader would then wait behind.
 	if err := migrateInTx(ctx, db); err != nil {
 		return Stats{}, err
 	}
 
-	tx, err := db.Begin(ctx)
-	if err != nil {
-		return Stats{}, sqlError("begin", err)
+	return syncBatches(ctx, db, rows, opts, func(write func(conn) error) error {
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			return sqlError("begin", err)
+		}
+		defer tx.Rollback(context.Background())
+		if err := lockSnapshot(ctx, tx); err != nil {
+			return err
+		}
+		if err := write(tx); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return sqlError("commit", err)
+		}
+		return nil
+	})
+}
+
+// Older clients and the backfill also take this lock.
+func lockSnapshot(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '15s'; SELECT pg_advisory_xact_lock(1979716451)`); err != nil {
+		return sqlError("lock", err)
 	}
-	defer tx.Rollback(ctx)
-	// Serialize snapshot ownership changes, including orphan removal.
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(1979716451)`); err != nil {
-		return Stats{}, sqlError("lock", err)
-	}
-	stats, err := syncRows(ctx, tx, rows, opts)
-	if err != nil {
-		return stats, err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return stats, sqlError("commit", err)
-	}
-	return stats, nil
+	return nil
 }
 
 func migrateInTx(ctx context.Context, db *pgx.Conn) error {
@@ -163,12 +170,9 @@ func migrateInTx(ctx context.Context, db *pgx.Conn) error {
 	if err != nil {
 		return sqlError("begin", err)
 	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `SET LOCAL lock_timeout = '15s'`); err != nil {
-		return sqlError("lock", err)
-	}
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(1979716451)`); err != nil {
-		return sqlError("lock", err)
+	defer tx.Rollback(context.Background())
+	if err := lockSnapshot(ctx, tx); err != nil {
+		return err
 	}
 	if err := migrate(ctx, tx); err != nil {
 		return err
@@ -179,88 +183,24 @@ func migrateInTx(ctx context.Context, db *pgx.Conn) error {
 	return nil
 }
 
-func syncRows(ctx context.Context, db conn, rows []store.ExportRow, opts Options) (Stats, error) {
-	if opts.Owner == "" {
-		return Stats{}, errNoOwner
-	}
-	machine, fingerprint, allowDelete := opts.Machine, opts.Fingerprint, opts.AllowDelete
-	remoteRows, err := loadRemote(ctx, db, remoteStateSQL, machine)
-	if err != nil {
-		return Stats{}, err
-	}
-	all := make([]Row, 0, len(rows))
-	byKey := map[string]store.ExportRow{}
-	for _, row := range rows {
-		item := Row{Source: row.Source, ID: row.ID, Revision: row.Revision, Fingerprint: fingerprint}
-		all = append(all, item)
-		byKey[key(item)] = row
-	}
-	planned := planSync(all, remoteRows, false).upsert
-	var stats Stats
-	failed := map[string]bool{}
-	var toUpload []Row
-	for _, item := range planned {
-		if opts.Verify != nil && !opts.Verify(byKey[key(item)]) {
-			failed[key(item)] = true
-			stats.Failed++
-			stats.SkippedPaths = append(stats.SkippedPaths, byKey[key(item)].Path)
-			continue
-		}
-		toUpload = append(toUpload, item)
-	}
-	// A row that failed verification is treated as absent, as before: it is not
-	// uploaded or claimed, and the failure blocks deletes for this push.
-	local := all
-	if len(failed) > 0 {
-		allowDelete = false
-		local = make([]Row, 0, len(all))
-		for _, item := range all {
-			if !failed[key(item)] {
-				local = append(local, item)
-			}
-		}
-	}
-	owned := make([]Row, 0)
+// finishSnapshot applies updates that require the entire local snapshot. The
+// caller checks that every verified row still matches before entering here.
+func finishSnapshot(ctx context.Context, db conn, opts Options, all, local, remoteRows []Row, byKey map[string]store.ExportRow, uploaded map[string]bool, stats Stats) (Stats, error) {
+	machine := opts.Machine
+	owned := make([]Row, 0, len(remoteRows))
 	for _, row := range remoteRows {
 		if row.Owned {
 			owned = append(owned, row)
 		}
 	}
-	removals := planSync(local, owned, allowDelete).remove
-	stats.Unchanged = len(local) - len(toUpload)
-	uploading := make(map[string]bool, len(toUpload))
-	upserts := make([][]any, 0, len(toUpload))
-	remoteByKey := make(map[string]Row, len(remoteRows))
-	for _, row := range remoteRows {
-		remoteByKey[key(row)] = row
-	}
-	for _, item := range toUpload {
-		uploading[key(item)] = true
-		row := byKey[key(item)]
-		var repos []string
-		if opts.Repos != nil {
-			repos = mergeRepos(remoteByKey[key(item)].Repos, opts.Repos(row, true))
-		}
-		args, err := upsertArgs(row, machine, fingerprint, opts.Owner, brainOf(opts.Brains, row), repos)
-		if err != nil {
-			return stats, err
-		}
-		upserts = append(upserts, args)
-	}
-	if _, err := execAll(ctx, db, "upsert", upsertSQL, upserts, upsertChunk); err != nil {
-		return stats, err
-	}
-	stats.Uploaded = len(upserts)
+	removals := planSync(local, owned, opts.AllowDelete && stats.Failed == 0).remove
+	stats.Unchanged = len(local) - stats.Uploaded
+	remoteByKey := indexRows(remoteRows)
 
-	// An unchanged row keeps its content but may carry stale tags: the map
-	// changed, or an older client wrote it before owner and brain existed. Only
-	// rows whose tags differ are written, so a push with no changes writes nothing.
-	// A row this machine cannot file keeps the brain another machine gave it,
-	// and a row someone else owns is left alone.
 	var retags, cardUpdates [][]any
 	now := time.Now().UTC()
 	for _, item := range local {
-		if uploading[key(item)] {
+		if uploaded[key(item)] {
 			continue
 		}
 		prev, ok := remoteByKey[key(item)]
@@ -328,11 +268,6 @@ func syncRows(ctx context.Context, db conn, rows []store.ExportRow, opts Options
 			stats.Remote = append(stats.Remote, row)
 		}
 	}
-	for _, item := range all {
-		if failed[key(item)] {
-			stats.FailedRows = append(stats.FailedRows, item)
-		}
-	}
 	return stats, nil
 }
 
@@ -391,8 +326,8 @@ func nullable(value string) any {
 	return value
 }
 
-func loadRemote(ctx context.Context, db conn, query, machine string) ([]Row, error) {
-	rows, err := db.Query(ctx, query, machine)
+func loadRemote(ctx context.Context, db conn, query string, args ...any) ([]Row, error) {
+	rows, err := db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, sqlError("read", err)
 	}
@@ -402,7 +337,7 @@ func loadRemote(ctx context.Context, db conn, query, machine string) ([]Row, err
 		var row Row
 		var revision, fingerprint, owner, brain, digest *string
 		var repos any
-		if err := rows.Scan(&row.Source, &row.ID, &revision, &fingerprint, &owner, &brain, &repos, &digest, &row.Owned); err != nil {
+		if err := rows.Scan(&row.Source, &row.ID, &revision, &fingerprint, &owner, &brain, &repos, &digest, &row.Owned, &row.HasTurns); err != nil {
 			return nil, sqlError("read", err)
 		}
 		if revision != nil {
@@ -473,6 +408,9 @@ func reposArg(repos []string) any {
 	}
 	return repos
 }
+
+// The data and repo arguments are also used to size and refresh upload batches.
+const upsertTurnsArg, upsertReposArg = 14, 17
 
 func upsertArgs(row store.ExportRow, machine, fingerprint, owner, brain string, repos []string) ([]any, error) {
 	payload, err := json.Marshal(turnsOf(row))

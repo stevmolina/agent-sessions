@@ -15,6 +15,7 @@ type Row struct {
 	Repos      []string
 	ReposKnown bool
 	Owned      bool
+	HasTurns   bool
 }
 
 // CheckFingerprint refuses an index that was not cleaned with Doppler.
@@ -34,6 +35,13 @@ type plan struct {
 	remove []Row
 }
 
+// A complete local copy repairs missing turns. An empty copy must never
+// erase a fuller transcript already stored at the same revision and policy.
+func storedMatches(local, stored Row) bool {
+	return local.Revision == stored.Revision && local.Fingerprint == stored.Fingerprint &&
+		(!local.HasTurns || stored.HasTurns)
+}
+
 func planSync(local, remote []Row, allowDelete bool) plan {
 	have := map[string]Row{}
 	for _, row := range remote {
@@ -44,7 +52,7 @@ func planSync(local, remote []Row, allowDelete bool) plan {
 	for _, row := range local {
 		seen[key(row)] = true
 		prev, ok := have[key(row)]
-		if !ok || prev.Revision != row.Revision || prev.Fingerprint != row.Fingerprint {
+		if !ok || !storedMatches(row, prev) {
 			out.upsert = append(out.upsert, row)
 		}
 	}

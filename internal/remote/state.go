@@ -34,7 +34,7 @@ const HeartbeatInterval = 6 * time.Hour
 const FailureHeartbeatInterval = time.Hour
 
 // stateFormat changes when PushState's meaning changes; an older file is ignored.
-const stateFormat = 2
+const stateFormat = 3
 
 // PushState is what the last successful push left in the shared database for
 // this machine's rows. It lives in the cache folder (push-state.json). The next
@@ -102,8 +102,9 @@ func (s *PushState) StillFailing(rows []store.ExportRow) int {
 		failedAt[key(row)] = row.Revision
 	}
 	n := 0
-	for _, row := range rows {
-		if rev, ok := failedAt[key(Row{Source: row.Source, ID: row.ID})]; ok && rev == row.Revision {
+	normalized, _ := snapshotRows(rows, s.Fingerprint)
+	for _, row := range normalized {
+		if rev, ok := failedAt[key(row)]; ok && rev == row.Revision {
 			n++
 		}
 	}
@@ -175,13 +176,7 @@ func (s *PushState) Pending(rows []store.ExportRow, opts Options, binary, databa
 	for _, row := range s.Failed {
 		failedAt[key(row)] = row.Revision
 	}
-	all := make([]Row, 0, len(rows))
-	byKey := make(map[string]store.ExportRow, len(rows))
-	for _, row := range rows {
-		item := Row{Source: row.Source, ID: row.ID, Revision: row.Revision, Fingerprint: opts.Fingerprint}
-		all = append(all, item)
-		byKey[key(item)] = row
-	}
+	all, byKey := snapshotRows(rows, opts.Fingerprint)
 	failed := map[string]bool{}
 	changed := 0
 	for _, item := range planSync(all, s.Remote, false).upsert {
