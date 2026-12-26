@@ -54,9 +54,12 @@ type PushState struct {
 	HeartbeatAt time.Time `json:"heartbeat_at"`
 	// Remote is the database's copy of every row this machine has or owns.
 	Remote []Row `json:"remote"`
-	// Failed are rows that failed verification at this revision. The same row at
-	// the same revision fails the same way, so it is not a reason to connect.
+	// Failed are rows that failed verification. An unchanged revision and card
+	// digest can wait for the next heartbeat before retrying.
 	Failed []Row `json:"failed,omitempty"`
+	// DigestCache maps hashes of derivation inputs to card digests. It stores
+	// neither the inputs nor generated text.
+	DigestCache map[string]string `json:"digest_cache,omitempty"`
 }
 
 // NewPushState records a successful push.
@@ -91,20 +94,25 @@ func DatabaseID(ctx context.Context) (string, error) {
 	return hex.EncodeToString(sum[:8]), nil
 }
 
+func sameFailedInput(previous Row, row store.ExportRow) bool {
+	// Older saved failures tracked only the revision.
+	return previous.Revision == row.Revision &&
+		(previous.Digest == "" || previous.Digest == row.Digest) &&
+		(previous.FailedInputHash == "" || previous.FailedInputHash == row.CardInputHash)
+}
+
 // StillFailing counts the recorded verification failures that are still in the
 // index at the same revision. A failed row deleted since is no longer skipped.
 func (s *PushState) StillFailing(rows []store.ExportRow) int {
 	if s == nil || len(s.Failed) == 0 {
 		return 0
 	}
-	failedAt := make(map[string]string, len(s.Failed))
-	for _, row := range s.Failed {
-		failedAt[key(row)] = row.Revision
-	}
+	failedAt := indexRows(s.Failed)
 	n := 0
-	normalized, _ := snapshotRows(rows, s.Fingerprint)
+	normalized, byKey := snapshotRows(rows, s.Fingerprint)
 	for _, row := range normalized {
-		if rev, ok := failedAt[key(row)]; ok && rev == row.Revision {
+		k := key(row)
+		if previous, ok := failedAt[k]; ok && sameFailedInput(previous, byKey[k]) {
 			n++
 		}
 	}
@@ -172,30 +180,20 @@ func (s *PushState) Pending(rows []store.ExportRow, opts Options, binary, databa
 	case s.Fingerprint != opts.Fingerprint:
 		return "redaction secrets changed"
 	}
-	failedAt := make(map[string]string, len(s.Failed))
-	for _, row := range s.Failed {
-		failedAt[key(row)] = row.Revision
-	}
+	failedAt := indexRows(s.Failed)
 	all, byKey := snapshotRows(rows, opts.Fingerprint)
-	failed := map[string]bool{}
-	changed := 0
-	for _, item := range planSync(all, s.Remote, false).upsert {
-		if rev, ok := failedAt[key(item)]; ok && rev == item.Revision {
-			failed[key(item)] = true // fails verification again; Push would skip it
-			continue
-		}
-		changed++
-	}
-	if changed > 0 {
-		return fmt.Sprintf("%d session(s) new or changed", changed)
-	}
-	allowDelete := opts.AllowDelete && len(failed) == 0
 	local := make([]Row, 0, len(all))
 	for _, item := range all {
-		if !failed[key(item)] {
-			local = append(local, item)
+		k := key(item)
+		if previous, ok := failedAt[k]; ok && sameFailedInput(previous, byKey[k]) {
+			continue
 		}
+		local = append(local, item)
 	}
+	if changed := len(planSync(local, s.Remote, false).upsert); changed > 0 {
+		return fmt.Sprintf("%d session(s) new or changed", changed)
+	}
+	allowDelete := opts.AllowDelete && len(local) == len(all)
 	remoteByKey := make(map[string]Row, len(s.Remote))
 	var owned []Row
 	for _, row := range s.Remote {
@@ -216,7 +214,7 @@ func (s *PushState) Pending(rows []store.ExportRow, opts Options, binary, databa
 		if _, stale := retagFor(prev, byKey[key(item)], opts); stale {
 			return "tags changed"
 		}
-		if _, stale := cardFor(prev, byKey[key(item)], opts, time.Time{}); stale {
+		if cardNeedsUpdate(prev, byKey[key(item)], opts) {
 			return "cards changed"
 		}
 		if !prev.Owned {

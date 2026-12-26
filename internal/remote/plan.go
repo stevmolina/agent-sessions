@@ -12,10 +12,11 @@ type Row struct {
 	Digest string
 	// Repos are the GitHub repos tagged on the remote row. ReposKnown is false
 	// when the column is NULL (never tagged), true for an empty array.
-	Repos      []string
-	ReposKnown bool
-	Owned      bool
-	HasTurns   bool
+	Repos           []string
+	ReposKnown      bool
+	Owned           bool
+	HasTurns        bool
+	FailedInputHash string `json:"failed_input_hash,omitempty"`
 }
 
 // CheckFingerprint refuses an index that was not cleaned with Doppler.

@@ -313,6 +313,8 @@ type ExportRow struct {
 	// Card and Digest are derived at push time (remote.Annotate), never stored
 	// in the local index.
 	Card, Digest string
+	// CardInputHash tracks changes to any card input, including its location line.
+	CardInputHash string
 }
 
 func List(db *sql.DB) ([]ExportRow, error) {

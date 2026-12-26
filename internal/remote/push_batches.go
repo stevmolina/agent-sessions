@@ -123,8 +123,13 @@ func syncBatches(ctx context.Context, db conn, rows []store.ExportRow, opts Opti
 			return stats, err
 		}
 		row := byKey[key(item)]
+		if opts.Materialize != nil {
+			row = opts.Materialize(row)
+			byKey[key(item)] = row
+		}
 		if opts.Verify != nil && !opts.Verify(row) {
 			failed[key(item)] = true
+			item.Digest, item.FailedInputHash = row.Digest, row.CardInputHash
 			stats.FailedRows = append(stats.FailedRows, item)
 			stats.SkippedPaths = append(stats.SkippedPaths, row.Path)
 			stats.Failed++
@@ -218,6 +223,40 @@ type repoPlan struct {
 }
 
 func reconcileSnapshot(ctx context.Context, opts Options, all, local []Row, byKey map[string]store.ExportRow, prevRows map[string]Row, uploaded map[string]bool, stats Stats, transaction func(func(conn) error) error) (Stats, error) {
+	// Verify planned card-only writes before taking the shared lock. If a
+	// concurrent writer introduces a new drift repair, retry with fresh metadata.
+	checkCard := opts.Verify
+	if opts.VerifyCard != nil {
+		checkCard = func(row store.ExportRow) bool { return opts.VerifyCard(row.Title, row.Card) }
+	}
+	verifiedCards := make(map[string]bool)
+	prepareCards := opts.Materialize != nil || checkCard != nil
+	if prepareCards {
+		eligible := local[:0]
+		for _, item := range local {
+			if err := ctx.Err(); err != nil {
+				return stats, err
+			}
+			k := key(item)
+			row := byKey[k]
+			if prev, ok := prevRows[k]; ok && !uploaded[k] && cardNeedsUpdate(prev, row, opts) {
+				if opts.Materialize != nil {
+					row = opts.Materialize(row)
+					byKey[k] = row
+				}
+				if checkCard != nil && !checkCard(row) {
+					item.Digest, item.FailedInputHash = row.Digest, row.CardInputHash
+					stats.FailedRows = append(stats.FailedRows, item)
+					stats.SkippedPaths = append(stats.SkippedPaths, row.Path)
+					stats.Failed++
+					continue
+				}
+				verifiedCards[k] = true
+			}
+			eligible = append(eligible, item)
+		}
+		local = eligible
+	}
 	var tags map[string]repoPlan
 	if opts.Repos != nil {
 		tags = make(map[string]repoPlan, len(local))
@@ -248,6 +287,10 @@ func reconcileSnapshot(ctx context.Context, opts Options, all, local []Row, byKe
 			k := key(item)
 			prev, ok := byRemoteKey[k]
 			if !ok || !storedMatches(item, prev) {
+				return errSnapshotChanged
+			}
+			if prepareCards &&
+				!uploaded[k] && cardNeedsUpdate(prev, byKey[k], opts) && !verifiedCards[k] {
 				return errSnapshotChanged
 			}
 			if tags != nil && !uploaded[k] && (prev.Owner == "" || prev.Owner == opts.Owner) {
