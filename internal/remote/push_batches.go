@@ -32,7 +32,7 @@ func indexRows(rows []Row) map[string]Row {
 }
 
 func sameContent(a, b Row) bool {
-	return a.Revision == b.Revision && a.Fingerprint == b.Fingerprint && a.hasTurns == b.hasTurns
+	return a.Revision == b.Revision && a.Fingerprint == b.Fingerprint && a.HasTurns == b.HasTurns
 }
 
 // Copies of the same source session can be present at different local paths.
@@ -42,7 +42,7 @@ func snapshotRows(rows []store.ExportRow, fingerprint string) ([]Row, map[string
 	byKey := make(map[string]store.ExportRow, len(rows))
 	positions := make(map[string]int, len(rows))
 	for _, row := range rows {
-		item := Row{Source: row.Source, ID: row.ID, Revision: row.Revision, Fingerprint: fingerprint, hasTurns: len(row.Turns) > 0}
+		item := Row{Source: row.Source, ID: row.ID, Revision: row.Revision, Fingerprint: fingerprint, HasTurns: len(row.Turns) > 0}
 		k := key(item)
 		if pos, exists := positions[k]; exists {
 			if !preferCopy(row, byKey[k]) {
@@ -85,7 +85,7 @@ func syncBatches(ctx context.Context, db conn, rows []store.ExportRow, opts Opti
 	prevRows := indexRows(remoteRows)
 	var pending []Row
 	for _, item := range all {
-		if prev, ok := prevRows[key(item)]; !ok || !sameContent(item, prev) {
+		if prev, ok := prevRows[key(item)]; !ok || !storedMatches(item, prev) {
 			pending = append(pending, item)
 		}
 	}
@@ -184,7 +184,7 @@ func writeBatch(ctx context.Context, tx conn, batch []preparedRow, opts Options)
 	var upserts, adds [][]any
 	for _, item := range batch {
 		prev, ok := prevRows[key(item.row)]
-		if !ok || !sameContent(item.row, prev) {
+		if !ok || !storedMatches(item.row, prev) {
 			if ok != item.existed || (ok && !sameContent(item.previous, prev)) {
 				return nil, errSnapshotChanged
 			}
@@ -247,7 +247,7 @@ func reconcileSnapshot(ctx context.Context, opts Options, all, local []Row, byKe
 		for _, item := range local {
 			k := key(item)
 			prev, ok := byRemoteKey[k]
-			if !ok || !sameContent(item, prev) {
+			if !ok || !storedMatches(item, prev) {
 				return errSnapshotChanged
 			}
 			if tags != nil && !uploaded[k] && (prev.Owner == "" || prev.Owner == opts.Owner) {

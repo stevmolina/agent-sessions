@@ -34,7 +34,7 @@ const HeartbeatInterval = 6 * time.Hour
 const FailureHeartbeatInterval = time.Hour
 
 // stateFormat changes when PushState's meaning changes; an older file is ignored.
-const stateFormat = 2
+const stateFormat = 3
 
 // PushState is what the last successful push left in the shared database for
 // this machine's rows. It lives in the cache folder (push-state.json). The next

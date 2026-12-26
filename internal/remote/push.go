@@ -47,10 +47,12 @@ const upsertSQL = `INSERT INTO sessions (
 
 // Keep the stored revision for rows whose transcript really is empty. The
 // separate turns flag still lets a push repair older rows that lack turns.
+// Check the stored size first so PostgreSQL need not fetch and decompress
+// large transcripts just to compare them with an empty JSON array.
 const afterStateSQL = `SELECT s.source, s.id, s.revision,
  s.clean_fingerprint, s.owner, s.brain, s.repos, s.digest,
  EXISTS (SELECT 1 FROM session_machines m WHERE m.source=s.source AND m.id=s.id AND m.machine=$1),
- COALESCE(s.turns <> '[]'::jsonb, false)
+ CASE WHEN pg_column_size(s.turns) > 32 THEN true ELSE COALESCE(s.turns <> '[]'::jsonb, false) END
  FROM sessions s`
 
 // updateCardSQL rewrites the title and card of a row whose content did not
@@ -335,7 +337,7 @@ func loadRemote(ctx context.Context, db conn, query string, args ...any) ([]Row,
 		var row Row
 		var revision, fingerprint, owner, brain, digest *string
 		var repos any
-		if err := rows.Scan(&row.Source, &row.ID, &revision, &fingerprint, &owner, &brain, &repos, &digest, &row.Owned, &row.hasTurns); err != nil {
+		if err := rows.Scan(&row.Source, &row.ID, &revision, &fingerprint, &owner, &brain, &repos, &digest, &row.Owned, &row.HasTurns); err != nil {
 			return nil, sqlError("read", err)
 		}
 		if revision != nil {

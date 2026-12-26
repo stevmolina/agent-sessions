@@ -146,3 +146,22 @@ func TestDuplicateCopiesUseNewestRevision(t *testing.T) {
 		t.Fatalf("reordering duplicate copies triggered push: %q", pending)
 	}
 }
+
+func TestCompleteTranscriptWinsAtSameRevision(t *testing.T) {
+	db := ownershipDB(t)
+	full, empty := pushFixture(), pushFixture()
+	empty.Turns, empty.Body = nil, ""
+	a, b := testOpts("machine-a", true), testOpts("machine-b", true)
+	state := pushAndRecord(t, db, []store.ExportRow{empty}, a)
+	if state.Pending([]store.ExportRow{full}, a, testBinary, testDatabase) == "" {
+		t.Fatal("cached empty copy masked newly available turns")
+	}
+	repaired, err := syncRows(context.Background(), db, []store.ExportRow{full}, a)
+	if err != nil || repaired.Uploaded != 1 {
+		t.Fatalf("repair failed: %+v %v", repaired, err)
+	}
+	other, err := syncRows(context.Background(), db, []store.ExportRow{empty}, b)
+	if err != nil || other.Uploaded != 0 || len(other.Remote) != 1 || !other.Remote[0].HasTurns || !other.Remote[0].Owned {
+		t.Fatalf("empty copy displaced a complete chat or failed to claim it: %+v %v", other, err)
+	}
+}
