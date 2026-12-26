@@ -89,6 +89,12 @@ type Options struct {
 	// row was verified when it was uploaded under the same clean fingerprint,
 	// and re-checking all of them cost most of a no-change push.
 	Verify Verifier
+	// VerifyCard checks the two text fields written by a card-only repair.
+	// Without it the full verifier runs instead.
+	VerifyCard func(title, card string) bool
+	// Materialize restores a cached title and card before verification and
+	// writes. Optional for callers that annotate every row eagerly.
+	Materialize func(store.ExportRow) store.ExportRow
 	// Owner is the WorkOS user id of the person pushing. Required.
 	Owner string
 	// Brains files each row under a brain by its cwd. Nil files none.
@@ -298,14 +304,14 @@ func retagFor(prev Row, row store.ExportRow, opts Options) ([]any, bool) {
 	return nil, false
 }
 
-// cardFor decides whether an unchanged row needs a new title and card, and
-// with what. A row someone else owns is left alone. A row that was not annotated
-// (no digest) is never touched. Push and PushState.Pending both use it.
+// cardNeedsUpdate identifies card writes without deriving a title or card.
+// Only an annotated row owned by this user or unowned can be updated.
+func cardNeedsUpdate(prev Row, row store.ExportRow, opts Options) bool {
+	return row.Digest != "" && prev.Digest != row.Digest && (prev.Owner == "" || prev.Owner == opts.Owner)
+}
+
 func cardFor(prev Row, row store.ExportRow, opts Options, now time.Time) ([]any, bool) {
-	if row.Digest == "" || prev.Digest == row.Digest {
-		return nil, false
-	}
-	if prev.Owner != "" && prev.Owner != opts.Owner {
+	if !cardNeedsUpdate(prev, row, opts) {
 		return nil, false
 	}
 	return []any{row.Title, nullable(row.Card), now, row.Digest, prev.Source, prev.ID, opts.Owner}, true

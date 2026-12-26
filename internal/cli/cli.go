@@ -709,10 +709,18 @@ func runPush(errOut io.Writer, resetWatchdog func()) (pushResult, error) {
 	if err != nil || machine == "" {
 		return res, errors.New("host name unavailable")
 	}
-	// Give every row a clean title and a card before anything reads it, so the
-	// redaction check below and the "would anything change" check see the same text.
-	brainsMap := brains
-	remote.Annotate(rows, machine, brainsMap)
+	// Reuse the digest of an identical card input. The cache holds hashes only.
+	// Any row that needs writing gets its actual title and card before upload.
+	dir := config.CacheDir()
+	prev, _ := remote.LoadState(pushStatePath(dir))
+	var cached map[string]string
+	if prev != nil {
+		cached = prev.DigestCache
+	}
+	cache, materialize, err := remote.AnnotateCached(ctx, rows, machine, brains, cached)
+	if err != nil {
+		return res, err
+	}
 	// Each row about to be uploaded must still redact to itself.
 	verify := func(row store.ExportRow) bool { return rowStillClean(checker, row) }
 	opts := remote.Options{
@@ -720,6 +728,10 @@ func runPush(errOut io.Writer, resetWatchdog func()) (pushResult, error) {
 		Machine:     machine,
 		AllowDelete: stats.Failed == 0,
 		Verify:      verify,
+		VerifyCard: func(title, card string) bool {
+			return stillClean(checker, title) && stillClean(checker, card)
+		},
+		Materialize: materialize,
 		Owner:       owner,
 		Brains:      brains,
 		Repos:       repotag.New().ForPush,
@@ -731,12 +743,6 @@ func runPush(errOut io.Writer, resetWatchdog func()) (pushResult, error) {
 	// Decide locally whether this push would write anything. The record of the
 	// last successful push says what the database holds for this machine; when
 	// it matches and no heartbeat is due, do not connect at all.
-	dir := config.CacheDir()
-	statePath := pushStatePath(dir)
-	prev, stateErr := remote.LoadState(statePath)
-	if stateErr != nil {
-		prev = nil
-	}
 	now := time.Now()
 	database, dbErr := remote.DatabaseID(ctx)
 	if dbErr != nil {
@@ -772,6 +778,7 @@ func runPush(errOut io.Writer, resetWatchdog func()) (pushResult, error) {
 	res.skipped += res.stats.Failed
 	if err == nil {
 		res.state = remote.NewPushState(opts, version.String(), database, res.stats, time.Now())
+		res.state.DigestCache = cache
 		if prev != nil {
 			// pushOnce moves this to now once the heartbeat is written. If that
 			// fails, the old time stands and the next run tries again when due.
